@@ -185,7 +185,9 @@
     $('hudMode').textContent = game.daily ? 'PROMPT' : 'PRACTICE'; $('hudN').textContent = game.log.length + 1 + '/' + game.prompts.length;
     track(); $('cat').textContent = p.cat; $('q').textContent = p.q; $('msg').textContent = ''; $('answer').value = ''; goLabel('DRIVE');
     $('result').hidden = true; $('ask').hidden = false; $('ask').classList.remove('late', 'hit', 'shake'); $('answer').readOnly = false; if (!drive) v.mood = 'idle'; $('answer').focus({ preventScroll: true });
-    round = { p, end: performance.now() + SECONDS * 1000, tick: 6 };
+    // The start time is saved, so refreshing or going home does not give a fresh 25 seconds
+    const g = save[kind(game.daily)], n = game.log.length; if (g.clock?.n !== n) { g.clock = { n, at: Date.now() }; store(); }
+    round = { p, end: performance.now() + Math.min(SECONDS * 1000, SECONDS * 1000 - (Date.now() - g.clock.at)), tick: 6 };
   }
   function track() {
     $('track').replaceChildren(...game.prompts.map((_, i) => { const li = document.createElement('li'), r = game.log[i]; if (r) li.style.background = r.tier ? TIERS[r.tier].color : '#3a4560'; else if (i === game.log.length) li.className = 'now'; return li; }));
@@ -299,7 +301,7 @@
   on('btnTour', () => { show('tour'); tour(0); }); on('btnPrev', () => tour(stop - 1)); on('btnOlder', () => tour(stop + 1));
   const help = $('help'); let paused = 0;
   on('btnHelp', () => { help.showModal(); paused = performance.now(); if (round) { round.left = round.end - paused; round.end = Infinity; $('ask').style.visibility = 'hidden'; } });
-  help.addEventListener('close', () => { $('ask').style.visibility = ''; if (round && round.left != null) { round.end = performance.now() + round.left; delete round.left; $('answer').focus(); } });
+  help.addEventListener('close', () => { $('ask').style.visibility = ''; if (round && round.left != null) { round.end = performance.now() + round.left; delete round.left; const c = game && save[kind(game.daily)].clock; if (c) { c.at = Date.now() - (SECONDS * 1000 - (round.end - performance.now())); store(); } $('answer').focus(); } });
   on('btnClose', () => help.close());
   $('btnSound').onclick = () => { save.sound = !save.sound; store(); paintSound(); sfx.click(); };
   const paintSound = () => { $('btnSound').setAttribute('aria-pressed', save.sound); };
