@@ -29,17 +29,42 @@
   /* ---- matching answers ---- */
   const norm = s => { s = s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); const k = s.split(' ').filter(w => !/^(the|a|an|awards?|team)$/.test(w)).join(''); return k || s.replace(/ /g, ''); };
   const stem = s => s.length > 3 ? s.replace(/s$/, '') : s;
-  function distance(a, b) { let p = [...Array(b.length + 1).keys()]; for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = c; } return p[b.length]; }
-  function match(prompt, text) {
-    const t = stem(norm(text)); if (!t) return null; const open = prompt.id === 'teams';
-    const all = prompt.answers.flatMap(a => [a.name, ...a.alias].map(k => [stem(norm(k)), a]));
-    const exact = all.find(([k]) => k === t); if (exact) return exact[1];
-    if (open) { const team = findTeam(text, t, all); if (team) return team; }
-    if (/\d/.test(t) || t.length < 5) return null; // no guessing on numbers or short words
-    let best = null, d = t.length > 8 ? 3 : 2;
-    for (const [k, a] of all) if (k.length > 3 && !/\d/.test(k)) { const x = distance(t, k); if (x < d) { d = x; best = a; } }
-    return best || (open ? closeTeam(t) : null);
+  // Counts typos: a missing, extra or wrong letter is 1, and so are two swapped letters
+  function distance(a, b) {
+    let q, p = [...Array(b.length + 1).keys()];
+    for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) { c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) c[j] = Math.min(c[j], q[j - 2] + 1); } q = p; p = c; }
+    return p[b.length];
   }
+  // Spells a word the way it sounds, so "nematics" and "pneumatics" end up close together
+  const sound = s => s.replace(/^pn/, 'n').replace(/^kn/, 'n').replace(/^wr/, 'r').replace(/ph/g, 'f').replace(/ght/g, 't').replace(/sch/g, 'sk').replace(/ch/g, 'k').replace(/ck/g, 'k').replace(/c([eiy])/g, 's$1').replace(/[cq]/g, 'k').replace(/z/g, 's').replace(/(ie|ei|ee|ea|y)/g, 'i').replace(/(ou|oo|ew|ue|eu)/g, 'u').replace(/(.)\1+/g, '$1');
+  const words = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').split(/[^a-z0-9]+/).filter(w => w && !/^(the|a|an|of|and|to|in|for|on|with|my|our|your|robot|robots|team|ftc|awards?)$/.test(w)).map(stem);
+  const near = (a, b) => a === b || (a.length > 4 && b.length > 4 && a[0] === b[0] && distance(a, b) < 2);
+  const keysOf = p => p.keys ||= p.answers.flatMap(a => [a.name, ...a.alias].map(raw => { const k = stem(norm(raw)); return { a, raw, k, s: sound(k), w: words(raw) }; }));
+
+  // Returns null, { a, sure: true } to accept it now, { a, raw } to ask "did you mean", or { many: true } when it is too vague
+  function guess(prompt, text) {
+    const t = stem(norm(text)); if (!t) return null; const open = prompt.id === 'teams', names = open || prompt.id === 'worlds26', all = keysOf(prompt);
+    const exact = all.find(x => x.k === t); if (exact) return { a: exact.a, sure: true };
+    if (open) { const team = findTeam(text, t, all.map(x => [x.k, x.a])); if (team) return { a: team, sure: true }; }
+    if (!/\d/.test(t) && t.length > 3) { // no typo guessing on numbers or very short words
+      const ts = sound(t); let best = null, d = 99, tie = false;
+      for (const x of all) {
+        if (x.k.length < 4 || /\d/.test(x.k)) continue; const n = Math.max(x.k.length, t.length), limit = n < 5 ? 1 : n < 9 ? 2 : Math.floor(n * (names ? .22 : .32)); if (Math.abs(x.k.length - t.length) > limit) continue;
+        const raw = distance(t, x.k), y = Math.min(raw, ts.length > 3 ? distance(ts, x.s) + .5 : 99); if (y > limit || (raw > 1 && ts[0] !== x.s[0])) continue;
+        if (y < d) { d = y; best = x; tie = false; } else if (y === d && x.a !== best.a) tie = true;
+      }
+      // Rare answers need closer spelling before they count without asking
+      if (best) { const n = Math.min(best.k.length, t.length); return !tie && (d <= 1 && n > 5 || d <= 2 && n > 9 && best.a.tier < 6) ? { a: best.a, sure: true } : { a: best.a, raw: best.raw }; }
+      if (open) { const c = closeTeam(t); if (c) return c; }
+    }
+    if (names) return null;
+    const tw = words(text), has = (list, w) => list.some(o => near(o, w)); if (!tw.length || tw.join('').length < 4) return null;
+    // Extra words: "a limelight camera" still contains Limelight
+    const inside = all.filter(x => x.w.length && x.w.join('').length > 3 && x.w.every(w => has(tw, w))).sort((p, q) => q.w.join('').length - p.w.join('').length)[0]; if (inside && inside.w.length * 3 >= tw.length) return { a: inside.a, raw: inside.raw };
+    // Half an answer: fine if it can only be one thing
+    const part = all.filter(x => tw.every(w => w.length > 3 && has(x.w, w))), who = new Set(part.map(x => x.a)); return who.size === 1 ? { a: part[0].a, raw: part[0].raw } : who.size > 1 ? { many: true } : null;
+  }
+  const match = (prompt, text) => { const g = guess(prompt, text); return g?.sure ? g.a : null; };
 
   /* ---- every FTC team (teams.js loads in the background) ---- */
   let teams = null;
@@ -62,7 +87,7 @@
   function closeTeam(t) { // forgives one or two typos in a team name
     const T = loadTeams(); if (!T || t.length < 6) return null; let best = null, d = t.length > 9 ? 3 : 2;
     for (const [k, list] of T.byName) if (k[0] === t[0] && Math.abs(k.length - t.length) < d) { const x = distance(t, k); if (x < d) { d = x; best = list; } }
-    return best && teamAnswer(best, true);
+    return best && { a: teamAnswer(best, true), sure: d < 2, raw: best[0].name };
   }
   /* ---- sound ---- */
   let ac;
@@ -158,7 +183,7 @@
   }  function ask() {
     const p = game.prompts[game.log.length];
     $('hudMode').textContent = game.daily ? 'PROMPT' : 'PRACTICE'; $('hudN').textContent = game.log.length + 1 + '/' + game.prompts.length;
-    track(); $('cat').textContent = p.cat; $('q').textContent = p.q; $('msg').textContent = ''; $('answer').value = '';
+    track(); $('cat').textContent = p.cat; $('q').textContent = p.q; $('msg').textContent = ''; $('answer').value = ''; goLabel('DRIVE');
     $('result').hidden = true; $('ask').hidden = false; $('ask').classList.remove('late', 'hit', 'shake'); $('answer').readOnly = false; if (!drive) v.mood = 'idle'; $('answer').focus({ preventScroll: true });
     round = { p, end: performance.now() + SECONDS * 1000, tick: 6 };
   }
@@ -169,13 +194,17 @@
     const left = Math.max(0, round.end - now) / 1000, s = Math.ceil(left);
     $('bar').style.transform = `scaleX(${left / SECONDS})`; $('secs').textContent = s;
     if (s <= 5) { $('ask').classList.add('late'); if (s < round.tick && s > 0) { round.tick = s; sfx.tick(); } }
-    if (!left) { const typed = match(round.p, $('answer').value); settle(typed); }
+    if (!left) { const text = $('answer').value; settle(match(round.p, text) || (round.maybe?.text === norm(text) ? round.maybe.a : null)); }
   }
   $('form').addEventListener('submit', e => {
     e.preventDefault(); if (!round) return; const text = $('answer').value.trim(); if (!text) return;
-    const hit = match(round.p, text); if (hit) return settle(hit);
-    sfx.wrong(); $('msg').textContent = `"${text}" is not on our list. Try another!`; $('answer').select(); const a = $('ask'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake');
+    if (round.maybe?.text === norm(text)) return settle(round.maybe.a); // they pressed it again, so yes
+    const g = guess(round.p, text); if (g?.sure) return settle(g.a);
+    if (g?.a) { round.maybe = { text: norm(text), a: g.a }; $('msg').replaceChildren('Did you mean ', el('b', '', g.raw), '? Press YES or keep typing.'); goLabel('YES'); note(620, 0, .07); note(780, .08, .09); return; }
+    sfx.wrong(); $('msg').textContent = g?.many ? `Close! Be more specific than "${text}".` : `"${text}" is not on our list. Try another!`; $('answer').select(); const a = $('ask'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake');
   });
+  const goLabel = t => { $('form').querySelector('button').textContent = t; };
+  $('answer').addEventListener('input', () => { if (round?.maybe && norm($('answer').value) !== round.maybe.text) { delete round.maybe; $('msg').textContent = ''; goLabel('DRIVE'); } });
   function settle(a) {
     const p = round.p, before = sum(game.log); round = null;
     game.log.push({ id: p.id, name: a ? a.name : null, tier: a ? a.tier : 0 }); save[kind(game.daily)].log = game.log; store();
@@ -279,6 +308,6 @@
   paintSound(); refreshTitle(); requestAnimationFrame(frame);
 
   // Handy in the browser console: FTC.check() lists spellings that point to two different answers
-  window.FTC = { match: (id, text) => match(byId(id), text) ?? null, daily: d => promptsFor(d, true).map(p => p.id), practice: d => promptsFor(d, false).map(p => p.id),
+  window.FTC = { guess: (id, text) => guess(byId(id), text), match: (id, text) => match(byId(id), text) ?? null, daily: d => promptsFor(d, true).map(p => p.id), practice: d => promptsFor(d, false).map(p => p.id),
     check: () => PROMPTS.flatMap(p => { const seen = {}; return p.answers.flatMap(a => [a.name, ...a.alias].flatMap(k => { const n = stem(norm(k)), hit = seen[n] && seen[n] !== a.name ? [`${p.id}: "${k}" is both ${seen[n]} and ${a.name}`] : []; seen[n] = seen[n] || a.name; return hit; })); }) };
 }
